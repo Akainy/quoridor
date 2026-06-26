@@ -19,13 +19,19 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
   useEffect(() => {
     if (!roomId) return;
 
-    // Vercel Serverless WebSocket 주소 설정 (배포 환경과 로컬 환경 동시 대응)
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    // const wsUrl = `${protocol}//${window.location.host}/api/ws?roomId=${roomId}&nickname=${encodeURIComponent(nickname)}`;
-    // hooks/useQuoridor.ts 내의 주소 할당 로직 교체
-    // 기존 상용 배포용 주소 대신 로컬 3001 포트로 다이렉트 꽂아줍니다.
-    const wsUrl = `ws://localhost:3001/api/ws?roomId=${roomId}&nickname=${encodeURIComponent(nickname)}`;
+    // 👑 로컬 개발(localhost)과 Vercel 상용 배포 환경 자동 스위칭 가드
+    let wsUrl = '';
+    
+    if (window.location.hostname === 'localhost') {
+      // 1. 내 컴퓨터 로컬 환경일 때는 우리가 띄운 소켓 브릿지 서버(3001 포트)로 우회
+      wsUrl = `ws://localhost:3001/api/ws?roomId=${roomId}&nickname=${encodeURIComponent(nickname)}`;
+    } else {
+      // 2. Vercel 상용 환경일 때는 https/http 프로토콜을 파악하여 wss/ws로 동적 바인딩
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      wsUrl = `${protocol}//${window.location.host}/api/ws?roomId=${roomId}&nickname=${encodeURIComponent(nickname)}`;
+    }
 
+    console.log('⚡ 웹소켓 연결 타겟 주소:', wsUrl);
     const ws = new WebSocket(wsUrl);
     socketRef.current = ws;
 
@@ -39,18 +45,15 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
         const message = JSON.parse(event.data);
 
         switch (message.type) {
-          // 1. 방 접속 시 내 역할 할당 및 초기 상태 동기화
           case 'INIT_ROLE':
             setMyRole(message.role);
             setGameState(message.gameState);
             break;
 
-          // 2. 누군가 움직이거나 벽을 두어 전체 판 상황이 업데이트됨
           case 'GAME_STATE_UPDATE':
             setGameState(message.gameState);
             break;
 
-          // 3. 누군가 퇴장하거나 에러가 발생한 경우
           case 'ERROR':
             setErrorMsg(message.message);
             break;
@@ -68,13 +71,11 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
       setErrorMsg('⚠️ 실시간 게임 서버와 연결 중 오류가 발생했습니다.');
     };
 
-    // 컴포넌트 언마운트 시 웹소켓 연결 해제 (메모리 누수 방지)
     return () => {
       ws.close();
     };
   }, [roomId, nickname]);
 
-  // 서버로 말을 움직였다고 전송하는 함수
   const sendMovePiece = (x: number, y: number) => {
     if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
       socketRef.current.send(JSON.stringify({
@@ -84,7 +85,6 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
     }
   };
 
-  // 서버로 벽을 배치했다고 전송하는 함수
   const sendPlaceWall = (x: number, y: number, orientation: 'horizontal' | 'vertical') => {
     if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
       socketRef.current.send(JSON.stringify({

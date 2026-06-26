@@ -2,6 +2,10 @@
 import { GameState, Player, Wall } from '@/types/game';
 import { getValidMoves, canPlaceWall } from '@/lib/gameEngine';
 
+// ✨ Vercel Fluid Compute 및 스트리밍 끊김 방지를 위한 런타임 설정 강제 지정
+export const runtime = 'edge';
+export const dynamic = 'force-dynamic';
+
 // 서버 내부에서 모든 방의 실시간 상태와 소켓 커넥션을 관리하는 인메모리 저장소
 interface RoomSession {
   state: GameState;
@@ -15,6 +19,12 @@ export async function GET(request: Request) {
   const { socket: clientSocket } = request;
   if (!clientSocket) {
     return new Response('웹소켓 연결만 허용되는 라우트입니다.', { status: 400 });
+  }
+
+  // 브라우저 셰이킹 업그레이드 헤더 1차 검증
+  const upgradeHeader = request.headers.get('upgrade');
+  if (upgradeHeader !== 'websocket') {
+    return new Response('Expected Upgrade: websocket', { status: 426 });
   }
 
   const { searchParams } = new URL(request.url);
@@ -40,6 +50,7 @@ export async function GET(request: Request) {
 
   const session = rooms.get(roomId)!;
   let myRole: 'player1' | 'player2' | 'spectator' = 'spectator';
+  let isNewSpectator = false;
 
   // 2. 접속한 유저에게 역할 분담 (빈 자리가 있으면 플레이어, 없으면 관전자)
   if (!session.state.players.player1) {
@@ -52,6 +63,7 @@ export async function GET(request: Request) {
   } else {
     myRole = 'spectator';
     session.state.spectators.push(nickname);
+    isNewSpectator = true;
   }
 
   // 소켓 등록 및 클라이언트에게 최초 역할/상태 전달
@@ -66,17 +78,24 @@ export async function GET(request: Request) {
     });
   };
 
-  // 입장 소식 전파
+  // 기본 전장 상태 업데이트 전파
   broadcast({ type: 'GAME_STATE_UPDATE', gameState: session.state });
+
+  // 🔔 [추가] 새로운 관전자 난입 시 프론트엔드가 토스트를 띄울 수 있도록 특수 패킷 브로드캐스트
+  if (isNewSpectator) {
+    broadcast({
+      type: 'SPECTATOR_JOINED',
+      nickname: nickname,
+      gameState: session.state
+    });
+  }
 
   // 3. 클라이언트 통신 리스너 정의
   clientSocket.onmessage = (event: any) => {
     const data = JSON.parse(event.data);
     const state = session.state;
 
-    // 플레이어가 아니고 관전자라면 조작 원천 차단
     if (myRole === 'spectator' || state.status !== 'playing') return;
-    // 내 턴이 아니면 차단
     if (state.turn !== myRole) return;
 
     const activePlayer = state.players[myRole]!;
@@ -91,7 +110,6 @@ export async function GET(request: Request) {
         activePlayer.x = x;
         activePlayer.y = y;
 
-        // 승리 조건 검사
         if (y === activePlayer.targetRow) {
           state.status = 'finished';
           state.winner = myRole;
@@ -118,19 +136,47 @@ export async function GET(request: Request) {
   // 4. 유저 나갔을 때 소켓 클린업 처리
   clientSocket.onclose = () => {
     session.sockets.delete(socketId);
+    const state = session.state;
     
-    // 탈주한 유저가 플레이어라면 방 폭파 및 초기화
-    if (myRole === 'player1') session.state.players.player1 = null;
-    if (myRole === 'player2') session.state.players.player2 = null;
     if (myRole === 'spectator') {
-      session.state.spectators = session.state.spectators.filter(name => name !== nickname);
-    }
-
-    if (!session.state.players.player1 && !session.state.players.player2) {
-      rooms.delete(roomId); // 아무도 없으면 메모리 해제
+      state.spectators = state.spectators.filter(name => name !== nickname);
+      broadcast({ type: 'GAME_STATE_UPDATE', gameState: state });
     } else {
-      session.state.status = 'waiting';
-      broadcast({ type: 'GAME_STATE_UPDATE', gameState: session.state });
+      // 🔔 [추가] 플레이어(player1 또는 player2)가 새로고침/이탈한 경우
+      const leavingPlayerName = state.players[myRole]?.nickname || '플레이어';
+
+      if (myRole === 'player1') state.players.player1 = null;
+      if (myRole === 'player2') state.players.player2 = null;
+
+      // 완전히 빈 방이 되면 인메모리 맵에서 청소
+      if (!state.players.player1 && !state.players.player2) {
+        rooms.delete(roomId);
+      } else {
+        // 생존자가 남아있다면 전장을 "태초마을"로 리셋 처리
+        state.status = 'waiting';
+        state.walls = [];
+        state.turn = 'player1';
+        state.winner = null;
+
+        // 남아있는 영웅들의 스펙 초기화
+        if (state.players.player1) {
+          state.players.player1.x = 4;
+          state.players.player1.y = 8;
+          state.players.player1.wallsLeft = 10;
+        }
+        if (state.players.player2) {
+          state.players.player2.x = 4;
+          state.players.player2.y = 0;
+          state.players.player2.wallsLeft = 10;
+        }
+
+        // ⚡ 방 안의 유저들에게 강제 리셋 신호와 토스트용 텍스트 송신
+        broadcast({
+          type: 'GAME_RESET',
+          message: `⚠️ ${leavingPlayerName}님이 새로고침(또는 퇴장)하여 게임이 처음부터 재시작됩니다.`,
+          gameState: state
+        });
+      }
     }
   };
 
