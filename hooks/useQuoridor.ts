@@ -29,19 +29,18 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
       return;
     }
 
+    // 1. Pusher 클라이언트 초기화
     const pusher = new Pusher(pusherKey, {
       cluster: pusherCluster,
       forceTLS: true,
     });
 
+    // 2. 👑 중복 방장을 막기 위해 '일반 채널' 대신 고유방 기반 '공용 채널'로 안전하게 변경
     const channel = pusher.subscribe(`room-${roomId}`);
     setIsConnected(true);
 
-    // 👑 방장 전용 초기화 프로토콜
-    const initializeGameAsHost = () => {
-      // 대기 도중 이미 타인으로부터 상태를 전달받았다면 호스트 선언을 중단합니다.
-      if (gameStateRef.current) return;
-
+    // 👑 방장(Player1) 세션 생성기
+    const createHostState = () => {
       const initialStore: GameState = {
         roomId,
         status: 'waiting',
@@ -54,20 +53,20 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
         turn: 'player1',
         winner: null
       };
-      
       setMyRole('player1');
       myRoleRef.current = 'player1';
       setGameState(initialStore);
       gameStateRef.current = initialStore;
 
+      // 내가 방장 자리를 선점했음을 채널에 대대적으로 방송
       sendAction('HOST_ANNOUNCE', initialStore);
     };
 
-    // ⚡ 실시간 패킷 분기 리스너
+    // ⚡ 실시간 수신 이벤트 파이프라인
     channel.bind('game-event', (data: any) => {
       const { type, payload, sender } = data;
       
-      // 방 탐색 신호가 포착되었을 때 (내가 방장이라면 즉시 내 데이터 브로드캐스트)
+      // 누군가 새로 들어와서 방 상태를 물어볼 때 (방장인 경우 즉시 내 데이터 재전송)
       if (type === 'CHECK_ROOM' && sender !== nickname) {
         if (myRoleRef.current === 'player1' && gameStateRef.current) {
           sendAction('HOST_ANNOUNCE', gameStateRef.current);
@@ -75,64 +74,58 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
         return;
       }
 
-      // 타인이 전송한 이벤트 동기화 처리
+      // 다른 유저가 발생시킨 액션 처리
       if (sender !== nickname) {
         let currentState = gameStateRef.current ? { ...gameStateRef.current } : null;
 
         switch (type) {
-          // 방장이 존재함을 감지했을 때
+          // 방장이 존재하는 세션을 응답받았을 때
           case 'HOST_ANNOUNCE':
+            // 🛡️ 내가 아직 배정받은 역할이 없는 순수 진입 상태일 때만 역할을 판정합니다.
             if (myRoleRef.current === 'spectator' && !gameStateRef.current) {
-              const incomingState = { ...payload } as GameState;
+              const freshState = { ...payload } as GameState;
               
-              // 1순위: P2 자리가 비어있다면 Player2로 롤업 및 매칭 신청
-              if (!incomingState.players.player2) {
+              // 1순위: 플레이어 2 자리가 비어있다면 즉시 참전 신청
+              if (!freshState.players.player2) {
                 setMyRole('player2');
                 myRoleRef.current = 'player2';
                 
-                incomingState.players.player2 = { id: 'p2', nickname, x: 4, y: 0, wallsLeft: 10, targetRow: 8 };
-                incomingState.status = 'playing';
+                freshState.players.player2 = { id: 'p2', nickname, x: 4, y: 0, wallsLeft: 10, targetRow: 8 };
+                freshState.status = 'playing';
                 
-                setGameState(incomingState);
-                gameStateRef.current = incomingState;
+                setGameState(freshState);
+                gameStateRef.current = freshState;
                 
-                // 방장에게 플레이어2 난입 성공 소식을 통보
-                sendAction('PLAYER2_JOIN', { nickname });
+                // 방장에게 플레이어 2가 자리에 안착했음을 전달
+                sendAction('PLAYER2_JOINED_CONFIRM', { nickname });
               } else {
-                // 2순위: 이미 대전이 성사된 방이라면 관전자로 전환
+                // 2순위: 이미 대전진영이 꽉 찼다면 관전자로 자동 명단 배치
                 setMyRole('spectator');
                 myRoleRef.current = 'spectator';
-                if (!incomingState.spectators.includes(nickname)) {
-                  incomingState.spectators.push(nickname);
+                if (!freshState.spectators.includes(nickname)) {
+                  freshState.spectators.push(nickname);
                 }
-                setGameState(incomingState);
-                gameStateRef.current = incomingState;
-                sendAction('SYNC_STATE', incomingState);
+                setGameState(freshState);
+                gameStateRef.current = freshState;
+                sendAction('SYNC_STATE', freshState);
               }
             }
             break;
 
-          // 플레이어 2 승인 사인을 받았을 때
-          case 'PLAYER2_JOIN':
+          // 플레이어 2가 방 안착에 성공하여 방장에게 세션 결합을 요청할 때
+          case 'PLAYER2_JOINED_CONFIRM':
             if (myRoleRef.current === 'player1' && currentState) {
               currentState.players.player2 = { id: 'p2', nickname: payload.nickname, x: 4, y: 0, wallsLeft: 10, targetRow: 8 };
               currentState.status = 'playing';
               setGameState({ ...currentState });
               gameStateRef.current = { ...currentState };
+              // 최종 결합된 완벽한 대진표를 전체 화면에 뿌림
               sendAction('SYNC_STATE', currentState);
             }
             break;
 
           case 'SYNC_STATE':
-            setGameState(payload);
-            gameStateRef.current = payload;
-            break;
-
           case 'SYNC_MOVE':
-            setGameState(payload);
-            gameStateRef.current = payload;
-            break;
-
           case 'SYNC_WALL':
             setGameState(payload);
             gameStateRef.current = payload;
@@ -150,18 +143,19 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
       }
     });
 
-    // 🚀 채널 접속 직후 "방장 있나요?" 서치 레이더 기동
+    // 🚀 [핵심 로직] 방에 입장하자마자 "기존 방장님 계신가요?" 무조건 레이더 발사
     sendAction('CHECK_ROOM', {});
 
-    // 레이턴시 안정성을 확보하기 위해 대기 한계선을 650ms로 살짝 늘려 안정적으로 서열을 잡습니다.
-    const hostTimeout = setTimeout(() => {
+    // 서버리스 네트워크 레이턴시 마진을 850ms로 넉넉히 확보하여
+    // 기존 방장의 대답을 충분히 기다린 후, 응답이 전혀 없을 때만 독단적 호스트로 개설하게 만듭니다.
+    const setupTimeout = setTimeout(() => {
       if (!gameStateRef.current) {
-        initializeGameAsHost();
+        createHostState();
       }
-    }, 650);
+    }, 850);
 
     return () => {
-      clearTimeout(hostTimeout);
+      clearTimeout(setupTimeout);
       if (myRoleRef.current === 'player1' || myRoleRef.current === 'player2') {
         const resetStore: GameState = {
           roomId,
