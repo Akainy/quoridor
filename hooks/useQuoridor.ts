@@ -183,7 +183,7 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
       channel.unbind_all();
       pusher.unsubscribe(`room-${roomId}`);
     };
-  }, [roomId, nickname]);
+  }, [roomId, nickname, pusherKey, pusherCluster]);
 
   // 👑 Pusher API 라우트로 패킷 포스트를 쏘아 올리는 핵심 함수
   const sendAction = async (type: string, payload: any) => {
@@ -202,6 +202,9 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
   const sendMovePiece = (x: number, y: number) => {
     const current = gameStateRef.current;
     if (!current || current.status !== 'playing') return;
+
+    // 🛡️ 관전자(spectator)일 경우 예외 처리 추가로 TypeScript 에러 해결
+    if (myRole === 'spectator') return;
 
     const activePlayer = current.players[myRole]!;
     activePlayer.x = x;
@@ -223,6 +226,9 @@ export function useQuoridor({ roomId, nickname }: UseQuoridorProps) {
   const sendPlaceWall = (x: number, y: number, orientation: 'horizontal' | 'vertical') => {
     const current = gameStateRef.current;
     if (!current || current.status !== 'playing') return;
+
+    // 🛡️ 관전자(spectator)일 경우 예외 처리 추가로 TypeScript 에러 해결
+    if (myRole === 'spectator') return;
 
     const activePlayer = current.players[myRole]!;
     current.walls.push({ x, y, orientation });
