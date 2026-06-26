@@ -1,11 +1,8 @@
+// next.config.ts
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* 여기에 기존 설정이 있었다면 그대로 두세요 */
-  
-  experimental: {
-    webSockets: true, // 로컬 개발 서버(next dev)에서 웹소켓 API Routes를 활성화
-  },
+  /* 기존 설정이 있다면 유지하고, experimental 블록은 삭제합니다 */
 };
 
 export default nextConfig;
